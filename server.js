@@ -1,10 +1,15 @@
+require("dotenv").config();
+
 const express = require("express");
 const app = express();
-const port = 3000;
+const port = process.env.PORT || 3000;
+
 const path = require("path");
 const multer = require("multer");
 const fs = require("fs");
 const cors = require("cors");
+const jwt = require("jsonwebtoken");
+
 const userModel = require("./model/userModel");
 const hashPasswordAsync = require("./Bcrypt/hashPassword");
 
@@ -17,6 +22,8 @@ try {
 
 app.use(cors());
 app.use(express.json());
+
+app.use(express.static(path.join(__dirname, "public")));
 
 const createUploadDirectory = (dir) => {
   if (!fs.existsSync(dir)) {
@@ -59,33 +66,6 @@ const upload = multer({
   },
 });
 
-app.post("/upload", (req, res) => {
-  upload.fields([{ name: "meusArquivos", maxCount: 10 }])(
-    req,
-    res,
-    function (err) {
-      if (err instanceof multer.MulterError) {
-        return res.status(400).json({
-          erro: `Erro do Multer: ${err.code}`,
-          detalhes: "Verifique o tamanho e a quantidade de arquivos.",
-        });
-      }
-      if (err) {
-        return res.status(400).json({ erro: err.message });
-      }
-      if (!req.files || !req.files.meusArquivos) {
-        return res.status(400).json({ erro: "Nenhum arquivo foi enviado" });
-      }
-      const arquivos = req.files.meusArquivos.map((file) => file.filename);
-      res.status(200).json({
-        mensagem: `Arquivos enviados com sucesso: ${arquivos.join(", ")}`,
-        arquivos,
-      });
-      console.log(arquivos);
-    }
-  );
-});
-
 app.post("/hash-teste", async (req, res) => {
   const senha = req.body && req.body.senha;
   const saltRounds = 10;
@@ -107,12 +87,18 @@ app.post("/hash-teste", async (req, res) => {
 app.post("/register", async (req, res) => {
   const { username, email, password } = req.body;
   console.log(username, email, password);
+
+  if (!username || !email || !password) {
+    return res
+      .status(400)
+      .json({ error: "username, email e password são obrigatórios." });
+  }
+
   if (userModel.findByUsername(username)) {
     return res.status(400).json({ error: "Usuario já existe." });
   }
 
-  const salt = await bcrypt.genSalt(10);
-  const passwordHash = await bcrypt.hash(password, salt);
+  const passwordHash = await hashPasswordAsync(password, 10);
 
   const newUser = userModel.addUser({ username, email, passwordHash });
   console.log(newUser);
@@ -120,6 +106,81 @@ app.post("/register", async (req, res) => {
   res.status(201).json({
     mensagem: "Usuário criado com sucesso.",
     user: { id: newUser.id, username: newUser.username },
+  });
+});
+
+const JWT_SECRET = process.env.JWT_SECRET;
+const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || "1h";
+
+if (!JWT_SECRET) {
+  console.error("FALTA JWT_SECRET no .env");
+  process.exit(1);
+}
+
+app.post("/login", async (req, res) => {
+  try {
+    const { username, password } = req.body;
+
+    if (!username || !password) {
+      return res.status(400).json({ message: "Informe username e password." });
+    }
+
+    const user = userModel.findByUsername(username);
+    if (!user) {
+      return res.status(401).json({ message: "Credenciais inválidas." });
+    }
+
+    const ok = await bcrypt.compare(password, user.passwordHash);
+    if (!ok) {
+      return res.status(401).json({ message: "Credenciais inválidas." });
+    }
+
+    const token = jwt.sign({ userId: user.id }, JWT_SECRET, {
+      expiresIn: JWT_EXPIRES_IN,
+    });
+    return res.status(200).json({ token });
+  } catch (err) {
+    console.error("Erro no /login:", err);
+    return res.status(500).json({ message: "Erro interno no servidor." });
+  }
+});
+
+function verificarToken(req, res, next) {
+  const authHeader = req.headers["authorization"];
+  if (!authHeader) {
+    return res.status(401).json({ message: "Token não fornecido." });
+  }
+
+  const parts = authHeader.split(" ");
+  if (parts.length !== 2 || parts[0] !== "Bearer") {
+    return res.status(401).json({ message: "Formato do token inválido." });
+  }
+
+  const token = parts[1];
+  jwt.verify(token, JWT_SECRET, (err, decoded) => {
+    if (err) {
+      return res.status(403).json({ message: "Token inválido ou expirado." });
+    }
+    an;
+    req.userId = decoded.userId;
+    next();
+  });
+}
+
+const uploadFields = upload.fields([{ name: "meusArquivos", maxCount: 10 }]);
+
+app.post("/upload", verificarToken, uploadFields, (req, res) => {
+  console.log("Upload realizado por userId =", req.userId);
+
+  if (!req.files || !req.files.meusArquivos) {
+    return res.status(400).json({ erro: "Nenhum arquivo foi enviado" });
+  }
+
+  const arquivos = req.files.meusArquivos.map((file) => file.filename);
+  res.status(200).json({
+    mensagem: `Arquivos enviados com sucesso: ${arquivos.join(", ")}`,
+    arquivos,
+    userId: req.userId,
   });
 });
 

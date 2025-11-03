@@ -1,10 +1,13 @@
-function hashPasswordAsync(password, saltRounds) {
-  return new Promise((resolve, reject) => {
-    bcrypt.hash(password, saltRounds, (err, hash) => {
-      if (err) return reject(err);
-      resolve(hash);
-    });
-  });
+let bcrypt;
+try {
+  bcrypt = require("bcrypt");
+} catch (err) {
+  bcrypt = require("bcryptjs");
 }
 
-export default hashPasswordAsync;
+async function hashPasswordAsync(plain, saltRounds = 10) {
+  const salt = await bcrypt.genSalt(saltRounds);
+  return bcrypt.hash(plain, salt);
+}
+
+module.exports = hashPasswordAsync;
